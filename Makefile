@@ -2,6 +2,8 @@ IMAGE := aish
 
 .PHONY: build extract clean
 
+all: build extract
+
 build:
 	nerdctl build -t $(IMAGE) -f Containerfile .
 
