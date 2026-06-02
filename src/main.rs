@@ -6,7 +6,13 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-const DEFAULT_SYSTEM_PROMPT: &str = "You are a Linux command assistant. Respond with ONLY the raw Linux command that best matches the user's request. No explanation, no markdown, no backticks, no surrounding text.";
+const DEFAULT_SYSTEM_PROMPT: &str = "\
+You are a Linux command assistant. Respond with ONLY the raw Linux\
+command that best matches the user's request. If the provided text\
+is already a Linux command, don't change it, don't correct it, respond\
+with it unchanged. No explanation, no\
+markdown, no backticks, no surrounding text.\
+";
 
 #[derive(Debug, Deserialize)]
 struct YamlConfig {
@@ -109,9 +115,25 @@ fn ask_ai(url: &str, model: &str, system_prompt: &str, input: &str) -> Result<St
     Ok(cmd.trim().to_string())
 }
 
+const GREEN: &str = "\x1b[1;32m";
+const BLUE: &str = "\x1b[1;34m";
+const RESET: &str = "\x1b[0m";
+
+fn hostname() -> String {
+    if let Ok(h) = env::var("HOSTNAME") {
+        if !h.is_empty() {
+            return h;
+        }
+    }
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .and_then(|s| s.trim().split_whitespace().next().map(String::from))
+        .unwrap_or_else(|| "host".to_string())
+}
+
 fn prompt() -> String {
     let user = env::var("USER").unwrap_or_else(|_| "user".to_string());
-    let host = env::var("HOSTNAME").unwrap_or_else(|_| "host".to_string());
+    let host = hostname();
     let home = env::var("HOME").unwrap_or_default();
     let cwd = env::current_dir()
         .map(|p| p.to_string_lossy().to_string())
@@ -121,11 +143,28 @@ fn prompt() -> String {
     } else {
         cwd
     };
-    format!("{user}@{host}:{dir}$ ")
+    format!("[aish] {GREEN}{user}@{host}{RESET}:{BLUE}{dir}{RESET}$ ")
 }
 
 fn main() {
     let cfg = load_config();
+
+    println!("\
+        ##################################################################\n\
+        # This is `aish` (AI Shell), you can just type natural language, #\n\
+        # and it will translate to proper Linux command and execute      #\n\
+        # for you. It solves the problem of remembering every details    #\n\
+        # and syntax of the command.                                     #\n\
+        # This relies on a LLM API endpoint, you may run ollama on your  #\n\
+        # machine:                                                       #\n\
+        \n\
+        $ curl -fsSL https://ollama.com/install.sh | sh\n\
+        $ ollama pull qwen2.5-coder:7b\n\
+        $ ollama serve\n\
+        \n\
+        # Or use other LLMs by modifying the config file.\n\
+        $ vi /etc/aish.yaml\n\
+    ");
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -149,7 +188,7 @@ fn main() {
         let cmd = match &cfg {
             Config::Enabled { url, model, system_prompt } => match ask_ai(url, model, system_prompt, trimmed) {
                 Ok(c) => {
-                    println!("  -> {c}");
+                    println!("{}{c}", prompt());
                     c
                 }
                 Err(e) => {
@@ -160,7 +199,7 @@ fn main() {
             Config::Disabled => trimmed.to_string(),
         };
 
-        let status = Command::new("sh").arg("-c").arg(&cmd).status();
+        let status = Command::new("bash").arg("-c").arg(&cmd).status();
         match status {
             Ok(s) if !s.success() => eprintln!("exit code: {}", s.code().unwrap_or(-1)),
             Err(e) => eprintln!("error: {e}"),
